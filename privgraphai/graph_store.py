@@ -7,7 +7,11 @@ PROPOSED version. Changes from the original:
   * find_entities matches whole words only and ignores very short names. Before, an entity named
     "ti" or "d" matched inside almost any question and pulled in unrelated elements.
   * multi_hop_elements returns elements ranked: closer to the question's entities first, and
-    elements linked to several of them before elements linked to one.
+    elements linked to RARE entities before elements linked to common ones.
+  * Round 4 (after the research-paper test): "hub" entities such as GraphRAG, RAG or LLMs, which are
+    mentioned in dozens of elements of a survey about them, are ignored when matching a question. They
+    pulled the same 20+ generic elements into almost every graph-route answer and crowded out the passage
+    that actually held the answer.
 Everything else (method names, saved file format) is unchanged, so old saved graphs still load.
 """
 
@@ -23,6 +27,8 @@ import networkx as nx
 logger = logging.getLogger("privgraphai.graph_store")
 
 _MIN_ENTITY_CHARS = 3  # shorter entity names are too ambiguous to match inside a question
+_HUB_MIN_MENTIONS = 15   # an entity is a "hub" if it is mentioned in more than max(15, 5% of elements) elements
+_HUB_FRACTION = 0.05
 
 
 def _clean_name(name) -> Optional[str]:
@@ -50,10 +56,26 @@ def _contains_word(haystack: str, needle: str) -> bool:
 class KnowledgeGraph:
     def __init__(self):
         self.graph = nx.MultiDiGraph()
+        self._mentions_cache: Optional[dict] = None
+
+    def _mention_counts(self) -> dict:
+        """entity node id -> number of elements that mention it (cached)."""
+        if self._mentions_cache is None:
+            counts: dict[str, int] = {}
+            for src, _dst, data in self.graph.edges(data=True):
+                if data.get("relation") == "MENTIONED_IN":
+                    counts[src] = counts.get(src, 0) + 1
+            self._mentions_cache = counts
+        return self._mentions_cache
+
+    def _hub_threshold(self) -> int:
+        n_elements = sum(1 for _, d in self.graph.nodes(data=True) if d.get("kind") == "element")
+        return max(_HUB_MIN_MENTIONS, int(_HUB_FRACTION * n_elements))
 
     def add_element(
         self, element_id: str, element_type: str, content: str, page_number: Optional[int] = None
     ) -> None:
+        self._mentions_cache = None
         self.graph.add_node(
             element_id, kind="element", element_type=element_type, content=content, page_number=page_number
         )
@@ -74,6 +96,7 @@ class KnowledgeGraph:
 
     def link_entity_to_element(self, entity_name: str, element_id: str, entity_type: str = "unknown") -> None:
         entity_id = self.add_entity(entity_name, entity_type)
+        self._mentions_cache = None
         if self.graph.has_node(element_id):
             self.graph.add_edge(entity_id, element_id, relation="MENTIONED_IN")
         else:
@@ -97,27 +120,35 @@ class KnowledgeGraph:
         tgt_id = self.add_entity(target_entity, target_type)
         self.graph.add_edge(src_id, tgt_id, relation=label)
 
-    def find_entities(self, text: str) -> list[str]:
+    def find_entities(self, text: str, skip_hubs: bool = True) -> list[str]:
+        """Entities whose names occur in `text` as whole words (very short names and hub entities skipped)."""
         needle = " ".join(text.lower().split())
+        mentions = self._mention_counts() if skip_hubs else {}
+        hub_limit = self._hub_threshold()
         found = []
         for node_id, data in self.graph.nodes(data=True):
             if data.get("kind") != "entity":
                 continue
             name = str(data.get("name", "")).lower()
-            if len(name) >= _MIN_ENTITY_CHARS and _contains_word(needle, name):
-                found.append(node_id)
+            if len(name) < _MIN_ENTITY_CHARS or not _contains_word(needle, name):
+                continue
+            if skip_hubs and mentions.get(node_id, 0) > hub_limit:
+                continue
+            found.append(node_id)
         return found
 
     def multi_hop_elements(self, seed_entity_ids: list[str], max_hops: int = 2) -> list[dict]:
         """Elements reachable from the seed entities within `max_hops`, best first.
 
-        Each returned dict has the node data plus `hops` (1 = directly linked to a seed entity)
-        and `seed_hits` (how many seed entities link to it directly).
+        Each returned dict has the node data plus `hops` (1 = directly linked to a seed entity),
+        `seed_hits` (how many seed entities link to it directly) and `score` (the sum of 1/mentions over
+        those seed entities, so an element linked to a rare entity outranks one linked to a common entity).
         """
         if not seed_entity_ids:
             return []
 
         seeds = set(seed_entity_ids)
+        mentions = self._mention_counts()
         visited_entities = set(seed_entity_ids)
         frontier = list(seed_entity_ids)
         collected: dict[str, dict] = {}
@@ -134,10 +165,11 @@ class KnowledgeGraph:
                     ndata = self.graph.nodes[neighbor]
                     if ndata.get("kind") == "element":
                         entry = collected.setdefault(
-                            neighbor, {"element_id": neighbor, **ndata, "hops": hop, "seed_hits": 0}
+                            neighbor, {"element_id": neighbor, **ndata, "hops": hop, "seed_hits": 0, "score": 0.0}
                         )
                         if node_id in seeds:
                             entry["seed_hits"] += 1
+                            entry["score"] += 1.0 / max(1, mentions.get(node_id, 1))
                     elif ndata.get("kind") == "entity" and neighbor not in visited_entities:
                         visited_entities.add(neighbor)
                         next_frontier.append(neighbor)
@@ -145,7 +177,7 @@ class KnowledgeGraph:
             if not frontier:
                 break
 
-        return sorted(collected.values(), key=lambda d: (d["hops"], -d["seed_hits"]))
+        return sorted(collected.values(), key=lambda d: (d["hops"], -d["score"], -d["seed_hits"]))
 
     def stats(self) -> dict:
         kinds = [d.get("kind") for _, d in self.graph.nodes(data=True)]

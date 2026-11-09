@@ -105,3 +105,39 @@ def test_evidence_keeps_document_order_for_chunk_and_row_ids():
     ]
     ids = [b.split("]")[0][1:] for b in QAPipeline._evidence_text(items).split("\n\n")]
     assert ids == ["table-3_2", "table-3_12", "text-9", "text-10", "text-10_1", "text-10_2"]
+
+
+# -------------------------------------------- figures: junk captions, long text, lone pairs
+def test_vision_output_that_is_not_a_caption_is_rejected():
+    from privgraphai.pipeline import _looks_like_caption
+    assert not _looks_like_caption("ids: [0.22, 0.5, 0.35, 0.56]")
+    assert not _looks_like_caption("")
+    assert _looks_like_caption("A bar chart with three bars labelled G1, G2 and G3.")
+
+
+def test_long_figure_descriptions_are_split_into_chunks_that_repeat_the_caption():
+    from privgraphai.pipeline import _split_figure_record
+    desc = "Figure caption: Fig. 4: Comparison. " + " ".join(f"Fragment {i} of the text found inside the figure." for i in range(120))
+    record = {"element_id": "figure-3", "element_type": "figure", "page_number": 6,
+              "content": "Fig. 4: Comparison.", "metadata": {}, "ai_description": desc}
+    parts = _split_figure_record(record)
+    assert len(parts) > 3 and parts[0]["element_id"] == "figure-3_1"
+    assert all(len(p["ai_description"]) < 1200 for p in parts)
+    assert parts[1]["ai_description"].startswith("Fig. 4: Comparison. (continued):")
+    assert parts[0]["metadata"]["parent"] == "figure-3"
+    short = {"element_id": "figure-0", "ai_description": "short", "content": "c"}
+    assert _split_figure_record(short) == [short]
+
+
+def test_a_single_label_value_pair_is_not_reported_as_a_chart(tmp_path):
+    def text(txt, box):
+        return NS(text=txt, label="text", prov=[NS(page_no=1, bbox=box)])
+
+    def bb(l, r, t, b):
+        return NS(l=l, r=r, t=t, b=b, coord_origin="CoordOrigin.BOTTOMLEFT")
+
+    items = [text("Oceanic upwelling", bb(190, 250, 225, 215)), text("0", bb(190, 210, 435, 425)),
+             text("Marine food web", bb(400, 470, 300, 290))]
+    doc = NS(texts=items, tables=[], pictures=[NS(prov=[NS(page_no=1, bbox=bb(100, 500, 500, 190))])])
+    figure_text = DoclingParser(image_export_dir=tmp_path)._figure_text_map(doc)[0][0]
+    assert "Values by label" not in figure_text and "Oceanic upwelling" in figure_text

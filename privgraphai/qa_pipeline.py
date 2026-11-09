@@ -15,6 +15,10 @@ PROPOSED version. What changed and why (all found by reading the pilot logs and 
     (more vector hits and one more graph hop).
   * Round 2 (after the second pilot): the "graph" route no longer returns only the graph's
     few elements; a small vector backstop is added so the model is never left without evidence.
+  * Round 4 (after the research-paper test): vector hits now ALWAYS come first, and graph elements are an
+    extra, ranked and capped. In round 2 the graph route listed graph elements first, and on a survey
+    that mentions GraphRAG everywhere they filled the evidence budget and pushed out the one passage that
+    held the answer (questions routed to "graph" scored worst).
     The element-id citation instruction was removed from the answer prompt, because the 3B model
     sometimes answered with the id itself ("The offset is [text-3]"). The evidence budget is
     now 6000 characters by default and can be changed with the environment variable
@@ -44,10 +48,17 @@ from .verification_agent import VerificationAgent
 
 logger = logging.getLogger("privgraphai.qa_pipeline")
 
+# Optional: when the verifier finds no supporting passage even after the retry, answer with a fixed "not stated"
+# sentence instead of a best-effort guess. Off by default (set PRIVGRAPH_ABSTAIN=1, or use ask_batch.py --abstain
+# to measure it first): the verifier is still too lenient or too strict on some questions to make this the default.
+_ABSTAIN_WHEN_UNSUPPORTED = os.environ.get("PRIVGRAPH_ABSTAIN", "0") == "1"
+_ABSTAIN_ANSWER = "The document does not state this (no passage in the retrieved evidence supports an answer)."
 _ID_RE = re.compile(r"^(.*?)-(\d+)(?:_(\d+))?$")   # text-12, text-12_3 (chunk), table-3_12 (row)
 _VECTOR_TOP_K = 8
 _RETRY_VECTOR_TOP_K = 16
-_GRAPH_BACKSTOP_TOP_K = 4    # vector hits added after graph evidence on the "graph" route
+_GRAPH_ROUTE_VECTOR_TOP_K = 6   # vector hits on the "graph" route (they still come first)
+_GRAPH_MAX_HYBRID = 8           # at most this many graph elements are added on the "hybrid" route
+_GRAPH_MAX_GRAPH = 12           # ... and on the "graph" route
 # Evidence budget in characters (about 4 characters per token). Prompt-processing time grows with
 # it: 9000 characters gave the best accuracy in the second pilot but a median latency of about 80 s.
 _MAX_EVIDENCE_CHARS = int(os.environ.get("PRIVGRAPH_EVIDENCE_CHARS", "6000"))
@@ -117,15 +128,13 @@ class QAPipeline:
         retrieved: list[dict] = []
         if strategy == "vector":
             retrieved.extend(self.vector_index.search(question, top_k=top_k))
-        elif strategy == "hybrid":
-            # Vector hits first: they are ranked by similarity, so they are the best-first part.
-            retrieved.extend(self.vector_index.search(question, top_k=top_k))
+        else:
+            # Vector hits first (ranked by similarity); the graph only ADDS ranked, capped extras.
+            vector_k = top_k if strategy == "hybrid" else min(top_k, _GRAPH_ROUTE_VECTOR_TOP_K)
+            retrieved.extend(self.vector_index.search(question, top_k=vector_k))
             seed_ids = self.kg.find_entities(question)
-            retrieved.extend(self.kg.multi_hop_elements(seed_ids, max_hops=hops))
-        else:  # "graph": graph evidence first, plus a small vector backstop
-            seed_ids = self.kg.find_entities(question)
-            retrieved.extend(self.kg.multi_hop_elements(seed_ids, max_hops=hops))
-            retrieved.extend(self.vector_index.search(question, top_k=_GRAPH_BACKSTOP_TOP_K))
+            graph_cap = _GRAPH_MAX_HYBRID if strategy == "hybrid" else _GRAPH_MAX_GRAPH
+            retrieved.extend(self.kg.multi_hop_elements(seed_ids, max_hops=hops)[:graph_cap])
 
         deduped = self._dedupe(retrieved)
         return {"retrieved": deduped, "retry_count": retry_count + 1, "strategy": strategy}
@@ -136,6 +145,8 @@ class QAPipeline:
         return {"sufficient": sufficient, "missing": missing}
 
     def _answer_node(self, state: PrivGraphAIState) -> dict:
+        if _ABSTAIN_WHEN_UNSUPPORTED and not state.get("sufficient"):
+            return {"answer": _ABSTAIN_ANSWER}
         evidence_text = self._evidence_text(state.get("retrieved", []))
         answer = self.llm.generate_text(
             _ANSWER_PROMPT.format(question=state["question"], evidence=evidence_text),

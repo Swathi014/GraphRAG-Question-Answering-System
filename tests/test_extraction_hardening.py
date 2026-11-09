@@ -79,3 +79,26 @@ def test_multi_hop_elements_are_ranked_by_distance_and_shared_entities():
     ids = [e["element_id"] for e in kg.multi_hop_elements(seeds, max_hops=3)]
     assert ids[:2] == ["text-1", "text-2"]            # directly linked first, shared entity first
     assert ids.index("text-3") > ids.index("text-2")  # the two-hop element comes after
+
+
+def test_hub_entities_are_ignored_when_matching_a_question():
+    kg = KnowledgeGraph()
+    for i in range(40):
+        kg.add_element(f"text-{i}", "text", f"element {i} content that is long enough to matter")
+        kg.link_entity_to_element("GraphRAG", f"text-{i}")          # mentioned everywhere: a hub
+    kg.link_entity_to_element("StructRAG", "text-7")                  # rare
+    names = {kg.graph.nodes[n]["name"] for n in kg.find_entities("How does StructRAG differ from GraphRAG?")}
+    assert names == {"StructRAG"}
+    assert {kg.graph.nodes[n]["name"] for n in kg.find_entities("How does StructRAG differ from GraphRAG?", skip_hubs=False)} == {"StructRAG", "GraphRAG"}
+
+
+def test_elements_linked_to_rare_entities_rank_above_those_linked_to_common_ones():
+    kg = KnowledgeGraph()
+    for i in range(12):
+        kg.add_element(f"text-{i}", "text", f"element {i} content that is long enough to matter")
+    for i in range(10):
+        kg.link_entity_to_element("Common", f"text-{i}")
+    kg.link_entity_to_element("Rare", "text-11")
+    seeds = [kg.add_entity("Common"), kg.add_entity("Rare")]
+    ids = [e["element_id"] for e in kg.multi_hop_elements(seeds, max_hops=1)]
+    assert ids[0] == "text-11"

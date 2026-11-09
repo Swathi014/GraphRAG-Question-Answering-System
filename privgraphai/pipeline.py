@@ -18,13 +18,14 @@ PROPOSED version. Changes from the original:
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import asdict
 from typing import Optional
 
 from langgraph.graph import END, StateGraph
 
 from .config import DEFAULT_CONFIG, PrivGraphAIConfig
-from .docling_parser import DoclingParser, MultimodalElement
+from .docling_parser import DoclingParser, MultimodalElement, _split_text
 from .ollama_client import OllamaClient
 from .pipeline_state import PrivGraphAIState
 
@@ -41,6 +42,32 @@ _FIGURE_CAPTION_PROMPT = (
     "shows and any labeled values. Only state numbers that are clearly legible. "
     "Do not speculate beyond what is visible."
 )
+
+
+_MAX_FIGURE_CHARS = 1100   # longer figure descriptions are split into chunks, like long paragraphs
+
+
+def _looks_like_caption(text: str) -> bool:
+    """True for natural-language text; rejects model junk such as 'ids: [0.22, 0.5, 0.35, 0.56]'."""
+    words = re.findall(r"[A-Za-z]{2,}", text)
+    return len(words) >= 5 and len(words) / max(1, len(text.split())) >= 0.6
+
+
+def _split_figure_record(record: dict) -> list[dict]:
+    """One record per ~900-character chunk of a long figure description (the caption is repeated in each)."""
+    desc = record.get("ai_description") or ""
+    if len(desc) <= _MAX_FIGURE_CHARS:
+        return [record]
+    caption = (record.get("content") or "").strip()[:140]
+    chunks = _split_text(desc, 900, 120)
+    out = []
+    for k, chunk in enumerate(chunks, start=1):
+        rec = dict(record)
+        rec["element_id"] = f"{record['element_id']}_{k}"
+        rec["ai_description"] = chunk if k == 1 else f"{caption} (continued): {chunk}"
+        rec["metadata"] = {**(record.get("metadata") or {}), "parent": record["element_id"], "chunk": k, "of": len(chunks)}
+        out.append(rec)
+    return out
 
 
 class PrivGraphAIPipeline:
@@ -80,9 +107,8 @@ class PrivGraphAIPipeline:
 
         for idx, el in enumerate(elements):
             try:
-                processed.append(
-                    self._process_single_element(el, self._neighbour_text(elements, idx))
-                )
+                record = self._process_single_element(el, self._neighbour_text(elements, idx))
+                processed.extend(_split_figure_record(record) if el.element_type == "figure" else [record])
             except Exception as exc:
                 logger.warning("Skipping element %s: %s", el.element_id, exc)
                 errors.append(f"process_elements[{el.element_id}]: {exc}")
@@ -117,7 +143,10 @@ class PrivGraphAIPipeline:
                         el.image_path, _FIGURE_CAPTION_PROMPT, self.config.vision_model
                     )
                     if visual and visual.strip():
-                        parts.append(f"Visual description: {visual.strip()}")
+                        if _looks_like_caption(visual):
+                            parts.append(f"Visual description: {visual.strip()}")
+                        else:
+                            logger.warning("Ignoring unusable vision output for %s: %.80r", el.element_id, visual)
                 except Exception as exc:  # keep the figure even if the vision model fails
                     logger.warning("Vision description failed for %s: %s", el.element_id, exc)
             record["ai_description"] = "\n".join(parts) if parts else None

@@ -425,6 +425,11 @@ class DoclingParser:
             else:
                 other.append(" ".join(texts))
 
+        if len(pairs) < 2:
+            # One lone "label = number" is not a chart (it was noise such as "Oceanic upwelling = -0" in a
+            # diagram), so keep it as ordinary text.
+            other = [p.replace(" = ", " ") for p in pairs] + other
+            pairs = []
         parts = []
         if pairs:
             parts.append("Values by label, left to right: " + "; ".join(pairs))

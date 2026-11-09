@@ -133,10 +133,42 @@ class _StubRouter:
         return "graph"
 
 
-def test_graph_route_adds_a_small_vector_backstop_after_graph_evidence():
-    qa = QAPipeline(DEFAULT_CONFIG, _StubKG(), _StubIndex(), ollama_client=ScriptedLLM(),
-                    routing_agent=_StubRouter(), verification_agent=NS(verify=lambda q, e: (True, "")))
-    out = qa._retrieve_node({"question": "anything", "strategy": "graph", "retry_count": 0})
+def _qa(strategy_router_name="graph", kg=None):
+    return QAPipeline(DEFAULT_CONFIG, kg or _StubKG(), _StubIndex(), ollama_client=ScriptedLLM(),
+                      routing_agent=_StubRouter(), verification_agent=NS(verify=lambda q, e: (True, "")))
+
+
+def test_graph_route_puts_vector_hits_first_and_graph_elements_after():
+    out = _qa()._retrieve_node({"question": "anything", "strategy": "graph", "retry_count": 0})
     ids = [item["element_id"] for item in out["retrieved"]]
-    assert ids[0] == "text-1"            # graph evidence first
-    assert len(ids) == 1 + 4             # plus four vector hits so the model is never starved
+    assert ids[:6] == [f"text-{10 + i}" for i in range(6)]   # the best vector hits first
+    assert ids[6] == "text-1"                                  # graph evidence is an extra, after them
+
+
+def test_graph_elements_are_capped_so_they_cannot_flood_the_evidence():
+    class ManyGraph(_StubKG):
+        def multi_hop_elements(self, seeds, max_hops=1):
+            return [{"element_id": f"text-{100 + i}", "content": "graph element long enough to keep"} for i in range(50)]
+
+    graph_ids = lambda out: [i["element_id"] for i in out["retrieved"] if int(i["element_id"].split("-")[1]) >= 100]
+    out = _qa(kg=ManyGraph())._retrieve_node({"question": "q", "strategy": "graph", "retry_count": 0})
+    assert len(graph_ids(out)) == 12
+
+
+# ------------------------------------------------------------- optional abstention
+def test_unsupported_evidence_gives_the_not_stated_answer_only_when_abstention_is_on(monkeypatch):
+    from privgraphai import qa_pipeline
+    llm = ScriptedLLM("A best-effort guess.")
+    qa = QAPipeline(DEFAULT_CONFIG, _StubKG(), _StubIndex(), ollama_client=llm,
+                    routing_agent=_StubRouter(), verification_agent=NS(verify=lambda q, e: (False, "")))
+    state = {"question": "q", "retrieved": [{"element_id": "text-1", "content": "some long enough evidence text"}], "sufficient": False}
+
+    monkeypatch.setattr(qa_pipeline, "_ABSTAIN_WHEN_UNSUPPORTED", False)
+    assert qa._answer_node(state)["answer"] == "A best-effort guess."          # default: unchanged behaviour
+
+    monkeypatch.setattr(qa_pipeline, "_ABSTAIN_WHEN_UNSUPPORTED", True)
+    assert qa._answer_node(state)["answer"].startswith("The document does not state this")
+    assert llm.outputs == []                                                  # no model call was needed
+    ok = dict(state, sufficient=True)
+    llm.outputs = ["A grounded answer."]
+    assert qa._answer_node(ok)["answer"] == "A grounded answer."
