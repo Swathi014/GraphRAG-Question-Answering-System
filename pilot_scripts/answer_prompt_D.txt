@@ -1,0 +1,11 @@
+Use the EVIDENCE to answer the QUESTION. Use only the evidence. Do not use outside knowledge, and do not guess or infer facts that the evidence does not state.
+Write one or two complete sentences that include every value the question asks for. If a calculation is needed, write the steps first, then the result. Do not mention element ids or square brackets.
+If the evidence does not state the answer, reply exactly: The document does not state this.
+This applies even when the evidence discusses the same topic. For example, if the evidence says a device is red and light, but the question asks its price, or the question assumes a table column that is not there, the answer is: The document does not state this.
+
+QUESTION: {question}
+
+EVIDENCE:
+{evidence}
+
+ANSWER:

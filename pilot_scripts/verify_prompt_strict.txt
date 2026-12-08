@@ -1,0 +1,13 @@
+Find the sentence or table row in the EVIDENCE that directly states the answer to the QUESTION.
+
+Return ONLY a JSON object: {{"quotes": ["..."]}}
+
+Rules:
+- Each quote must be copied EXACTLY, word for word, from the EVIDENCE.
+- Give at most 2 quotes, and only quotes that state the answer itself. Passages that merely mention the same topic do not count.
+- If no sentence states the answer, return {{"quotes": []}}.
+
+QUESTION: {question}
+
+EVIDENCE:
+{evidence}

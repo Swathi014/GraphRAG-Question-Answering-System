@@ -1,0 +1,10 @@
+Use the EVIDENCE to answer the QUESTION. Use only the evidence.
+First write "Facts:" and copy the sentences or table rows from the evidence that you will use. Then write "Answer:" with one or two complete sentences that include every value the question asks for. If a calculation is needed, show the steps before the result. Do not mention element ids or square brackets.
+If the evidence does not contain the answer, say briefly what is missing.
+
+QUESTION: {question}
+
+EVIDENCE:
+{evidence}
+
+Facts:

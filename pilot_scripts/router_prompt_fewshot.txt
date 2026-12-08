@@ -1,0 +1,17 @@
+Decide how to retrieve evidence for the QUESTION from a document knowledge base.
+
+Return ONLY a JSON object: {{"strategy": "vector"}} or {{"strategy": "graph"}} or {{"strategy": "hybrid"}}.
+
+- "vector": ONE fact, number, name or definition that sits in a single passage, table row or figure.
+- "graph": the answer needs several facts about DIFFERENT entities connected together (comparisons, lists across the document, "how does X relate to Y").
+- "hybrid": it might need both, or you are not sure.
+
+Examples:
+QUESTION: Who wrote the introduction? -> {{"strategy": "vector"}}
+QUESTION: What melting point does Table 2 give for compound X? -> {{"strategy": "vector"}}
+QUESTION: How many samples does the dataset contain? -> {{"strategy": "vector"}}
+QUESTION: Compare method A and method B on accuracy and cost. -> {{"strategy": "graph"}}
+QUESTION: Which approaches in the report use sensors, and what result does each one report? -> {{"strategy": "graph"}}
+QUESTION: Which option performed best, and why do the authors think it worked? -> {{"strategy": "hybrid"}}
+
+QUESTION: {question}
